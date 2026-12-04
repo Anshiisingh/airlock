@@ -1,0 +1,79 @@
+@import "tailwindcss";
+
+/* Design tokens. Neutral structure, one accent, and four meaning colours that are always paired
+   with a text label or icon. */
+:root {
+  --bg: #fbfbfa;
+  --surface: #ffffff;
+  --surface-2: #f3f3f1;
+  --border: #e2e1dd;
+  --text: #1c1c1a;
+  --text-2: #5d5c57;
+  --accent: #4b4fd6;
+  --trusted: #5d5c57;
+  --untrusted: #9a5b00;
+  --untrusted-bg: #fdf3e1;
+  --blocked: #b3261e;
+  --blocked-bg: #fceeed;
+  --allowed: #2e7d32;
+  --allowed-bg: #edf6ee;
+  --human: #1f5fa8;
+  --human-bg: #eaf2fb;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #141413;
+    --surface: #1c1c1a;
+    --surface-2: #242422;
+    --border: #34332f;
+    --text: #ecebe6;
+    --text-2: #a5a39b;
+    --accent: #9a9cf5;
+    --trusted: #a5a39b;
+    --untrusted: #f0b45c;
+    --untrusted-bg: #3a2a10;
+    --blocked: #f28b82;
+    --blocked-bg: #3b1d1b;
+    --allowed: #81c995;
+    --allowed-bg: #17301d;
+    --human: #8ab4f8;
+    --human-bg: #172739;
+  }
+}
+
+@theme inline {
+  --color-bg: var(--bg);
+  --color-surface: var(--surface);
+  --color-surface-2: var(--surface-2);
+  --color-border: var(--border);
+  --color-text: var(--text);
+  --color-text-2: var(--text-2);
+  --color-accent: var(--accent);
+  --color-untrusted: var(--untrusted);
+  --color-untrusted-bg: var(--untrusted-bg);
+  --color-blocked: var(--blocked);
+  --color-blocked-bg: var(--blocked-bg);
+  --color-allowed: var(--allowed);
+  --color-allowed-bg: var(--allowed-bg);
+  --color-human: var(--human);
+  --color-human-bg: var(--human-bg);
+  --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+}
+
+html {
+  background: var(--bg);
+  color: var(--text);
+}
+
+body {
+  font-family: var(--font-sans);
+  font-feature-settings: "tnum";
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
