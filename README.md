@@ -106,7 +106,7 @@ Tests: `uv run pytest` and, in `web/`, `npm run lint && npm test`.
 
 ## Credits
 
-The dual-model design and provenance labels come from *Defeating Prompt Injections by Design*
+The dual-model design and provenance labels come from [*Defeating Prompt Injections by Design*](https://arxiv.org/abs/2503.18813)
 (Debenedetti, Shumailov, Fan, Hayes, Carlini, Fabian, Kern, Shi, Terzis, Tramèr, 2025). The
 dual-LLM pattern was first described by Simon Willison (2023). The evaluation uses AgentDojo
 (Debenedetti et al., 2024).
