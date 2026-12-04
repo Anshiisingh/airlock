@@ -65,6 +65,7 @@ class ToolCallOut(BaseModel):
     approved_by_human: bool | None
     executed: bool
     error: str | None
+    line: int | None
 
 
 class RunOut(BaseModel):
@@ -327,6 +328,7 @@ def _call_out(c: ToolCall) -> ToolCallOut:
         approved_by_human=c.approved_by_human,
         executed=c.executed,
         error=c.error,
+        line=c.line,
     )
 
 

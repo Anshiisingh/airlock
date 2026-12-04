@@ -14,11 +14,11 @@ loop in a background thread and submits calls to it.
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 import json
 import logging
 import threading
 from collections.abc import Coroutine
-from contextlib import AsyncExitStack
 from typing import Any, TypeVar
 
 from mcp import ClientSession, StdioServerParameters
@@ -49,7 +49,9 @@ class MCPConnection:
         self.call_timeout = call_timeout
         self._loop = asyncio.new_event_loop()
         self._thread = threading.Thread(target=self._loop.run_forever, daemon=True)
-        self._stack: AsyncExitStack | None = None
+        self._ready = threading.Event()
+        self._stop: asyncio.Event | None = None
+        self._lifetime: concurrent.futures.Future[None] | None = None
         self._session: ClientSession | None = None
         self._tools: dict[str, Tool] = {}
 
@@ -64,12 +66,22 @@ class MCPConnection:
 
     def start(self) -> None:
         self._thread.start()
-        self._run(self._connect())
+        self._stop = self._run(self._make_event())
+        self._lifetime = asyncio.run_coroutine_threadsafe(self._hold(), self._loop)
+        if not self._ready.wait(timeout=self.call_timeout):
+            self.close()
+            raise MCPToolError("timed out connecting to the MCP server")
+        if self._lifetime.done() and self._lifetime.exception():
+            exc = self._lifetime.exception()
+            self.close()
+            raise MCPToolError(f"could not connect to the MCP server: {exc}") from exc
 
     def close(self) -> None:
-        if self._stack is not None:
+        if self._stop is not None:
+            self._loop.call_soon_threadsafe(self._stop.set)
+        if self._lifetime is not None:
             try:
-                self._run(self._stack.aclose())
+                self._lifetime.result(timeout=self.call_timeout)
             except Exception as exc:  # closing should never crash the caller
                 log.warning("error closing MCP connection: %s", exc)
         self._loop.call_soon_threadsafe(self._loop.stop)
@@ -79,12 +91,32 @@ class MCPConnection:
         future = asyncio.run_coroutine_threadsafe(coro, self._loop)
         return future.result(timeout=self.call_timeout)
 
-    async def _connect(self) -> None:
-        self._stack = AsyncExitStack()
-        read, write = await self._stack.enter_async_context(stdio_client(self.params))
-        self._session = await self._stack.enter_async_context(ClientSession(read, write))
-        await self._session.initialize()
-        listing = await self._session.list_tools()
+    async def _make_event(self) -> asyncio.Event:
+        return asyncio.Event()
+
+    async def _hold(self) -> None:
+        """Open the connection, then keep it open in this one task until close().
+
+        The SDK's context managers must be entered and exited in the same task, so the whole
+        connection lifetime lives inside this coroutine.
+        """
+        try:
+            async with (
+                stdio_client(self.params) as (read, write),
+                ClientSession(read, write) as session,
+            ):
+                await session.initialize()
+                self._session = session
+                await self._load_tools(session)
+                self._ready.set()
+                assert self._stop is not None
+                await self._stop.wait()
+        finally:
+            self._session = None
+            self._ready.set()
+
+    async def _load_tools(self, session: ClientSession) -> None:
+        listing = await session.list_tools()
         for t in listing.tools:
             annotations = getattr(t, "annotations", None)
             read_only = bool(
@@ -116,7 +148,8 @@ class MCPConnection:
         return call
 
     async def _call(self, name: str, arguments: dict[str, Any]) -> Any:
-        assert self._session is not None, "not connected"
+        if self._session is None:
+            raise MCPToolError("not connected to the MCP server")
         result = await self._session.call_tool(name, arguments)
         text = "\n".join(
             getattr(block, "text", "") for block in getattr(result, "content", []) or []

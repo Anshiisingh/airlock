@@ -84,6 +84,7 @@ class ToolCall(Base):
     approved_by_human: Mapped[bool | None]
     executed: Mapped[bool]
     error: Mapped[str | None] = mapped_column(Text)
+    line: Mapped[int | None]
 
     run: Mapped[Run] = relationship(back_populates="tool_calls")
 
@@ -142,8 +143,10 @@ def record_result(session: Session, run: Run, result: RunResult) -> None:
         sorted(str(s) for s in result.answer.sources) if result.answer is not None else []
     )
     run.finished_at = utcnow()
+    executed_lines = iter([c.line for c in result.calls])
     for seq, entry in enumerate(result.audit):
         req, decision = entry.request, entry.decision
+        line = next(executed_lines, None) if entry.executed else result.blocked_line
         run.tool_calls.append(
             ToolCall(
                 seq=seq,
@@ -157,5 +160,6 @@ def record_result(session: Session, run: Run, result: RunResult) -> None:
                 approved_by_human=entry.approved_by_human,
                 executed=entry.executed,
                 error=entry.error,
+                line=line,
             )
         )

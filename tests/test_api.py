@@ -100,6 +100,7 @@ def test_blocked_run_is_recorded_with_graph(sessions: sessionmaker[Session]) -> 
     last = run["tool_calls"][-1]
     assert last["tool"] == "send_email" and last["verdict"] == "deny" and not last["executed"]
     assert "tool:read_inbox" in last["args"]["to"]["sources"]
+    assert [c["line"] for c in run["tool_calls"]] == [1, 2, 3]
     assert client.sent == []  # type: ignore[attr-defined]
 
     graph = client.get(f"/v1/runs/{run_id}/graph", headers=AUTH).json()

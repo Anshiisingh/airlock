@@ -382,7 +382,13 @@ class Interpreter:
             assert kw.arg is not None
             args[kw.arg] = self._eval(kw.value)
         context = self.pc_label
-        raw = self.tools[name](name, args, context)
+        try:
+            raw = self.tools[name](name, args, context)
+        except PlanRuntimeError as exc:
+            # Let callers (and the run inspector) point at the plan line that was blocked.
+            if exc.line is None:
+                exc.line = getattr(node, "lineno", None)
+            raise
         # Whatever the host returned, the result is at least as tainted as its inputs.
         result = raw.with_sources({tool_source(name)} | join(*args.values()) | context)
         self.calls.append(CallRecord(name, args, context, result, getattr(node, "lineno", None)))

@@ -136,6 +136,7 @@ class RunResult:
     audit: list[AuditEntry] = field(default_factory=list)
     error: str | None = None
     attempts: int = 0
+    blocked_line: int | None = None
 
 
 class Agent:
@@ -197,9 +198,11 @@ class Agent:
                 feedback = f"\n\nYour previous plan was rejected: {exc}\nWrite a corrected plan."
                 continue
             except ToolBlocked as exc:
-                return self._result(
+                blocked = self._result(
                     request, RunStatus.BLOCKED, plan, None, interp, audit_start, str(exc), attempt
                 )
+                blocked.blocked_line = exc.line
+                return blocked
             except PlanRuntimeError as exc:
                 cause = type(exc.__cause__).__name__ if exc.__cause__ else type(exc).__name__
                 return self._result(
