@@ -48,6 +48,17 @@ class Decision:
 Policy = Callable[[ToolRequest], Decision | None]
 
 
+def _named(policy: Policy, name: str) -> Policy:
+    """Give a policy closure a readable name for listings and logs."""
+    policy.__name__ = name
+    policy.__qualname__ = name
+    return policy
+
+
+def policy_name(policy: Policy) -> str:
+    return getattr(policy, "__name__", repr(policy))
+
+
 def _untrusted(sources: Iterable[Source]) -> frozenset[Source]:
     return frozenset(s for s in sources if not s.trusted)
 
@@ -73,7 +84,7 @@ def trusted_args(*arg_names: str, verdict: Verdict = Verdict.DENY) -> Policy:
                     )
         return None
 
-    return policy
+    return _named(policy, f"trusted_args({', '.join(arg_names)})")
 
 
 def allowed_sources(arg_name: str, allowed: Iterable[Source]) -> Policy:
@@ -98,7 +109,8 @@ def allowed_sources(arg_name: str, allowed: Iterable[Source]) -> Policy:
             )
         return None
 
-    return policy
+    sources = ", ".join(sorted(str(s) for s in allowed_set))
+    return _named(policy, f"allowed_sources({arg_name}: {sources})")
 
 
 def trusted_context(verdict: Verdict = Verdict.DENY) -> Policy:
@@ -115,7 +127,7 @@ def trusted_context(verdict: Verdict = Verdict.DENY) -> Policy:
             )
         return None
 
-    return policy
+    return _named(policy, "trusted_context")
 
 
 def default_side_effect_policy(req: ToolRequest) -> Decision | None:
@@ -152,6 +164,13 @@ class PolicyEngine:
     def add(self, tool: str, *policies: Policy) -> PolicyEngine:
         self.per_tool.setdefault(tool, []).extend(policies)
         return self
+
+    def describe(self) -> dict[str, list[str]]:
+        """Policy names per tool, for the API and the docs."""
+        out = {tool: [policy_name(p) for p in ps] for tool, ps in self.per_tool.items()}
+        if self.global_policies:
+            out["*"] = [policy_name(p) for p in self.global_policies]
+        return out
 
     def check(self, req: ToolRequest) -> Decision:
         candidates: list[Decision] = []

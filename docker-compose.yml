@@ -5,13 +5,22 @@ services:
       POSTGRES_USER: airlock
       POSTGRES_PASSWORD: airlock
       POSTGRES_DB: airlock
-    ports:
-      - "5432:5432"
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U airlock"]
       interval: 5s
       retries: 10
     volumes:
       - pgdata:/var/lib/postgresql/data
+  api:
+    build: .
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql+psycopg://airlock:airlock@db:5432/airlock
+      AIRLOCK_API_KEY_HASH: ${AIRLOCK_API_KEY_HASH:?generate with python -m airlock.server hash-key}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+    ports:
+      - "8000:8000"
 volumes:
   pgdata:

@@ -6,6 +6,18 @@ on:
 jobs:
   test:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: airlock
+          POSTGRES_PASSWORD: airlock
+          POSTGRES_DB: airlock
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U airlock" --health-interval 5s --health-retries 10
+    env:
+      AIRLOCK_TEST_DATABASE_URL: postgresql+psycopg://airlock:airlock@localhost:5432/airlock
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
@@ -14,3 +26,9 @@ jobs:
       - run: uv run ruff format --check .
       - run: uv run mypy
       - run: uv run pytest
+      - name: Migrations match models
+        env:
+          DATABASE_URL: postgresql+psycopg://airlock:airlock@localhost:5432/airlock
+        run: |
+          uv run alembic upgrade head
+          uv run alembic check

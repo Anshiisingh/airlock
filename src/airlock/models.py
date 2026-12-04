@@ -69,6 +69,11 @@ class AnthropicModel:
             raise ModelError(f"API error {exc.status_code}: {exc.message}") from exc
         except a.APIConnectionError as exc:
             raise ModelError(f"could not reach the API: {exc}") from exc
+        except TypeError as exc:
+            # Raised by the SDK when no API key or other credentials are configured.
+            if "authentication" in str(exc).lower():
+                raise ModelError("no Claude API credentials configured") from exc
+            raise
 
         if response.stop_reason == "refusal":
             raise ModelError("the model declined this request")
