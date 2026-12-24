@@ -9,6 +9,8 @@ method.
 from __future__ import annotations
 
 import logging
+import threading
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Protocol, TypeVar, cast
 
 from pydantic import BaseModel
@@ -23,6 +25,21 @@ T = TypeVar("T", bound=BaseModel)
 
 class ModelError(RuntimeError):
     """The model call failed, was refused, or returned nothing usable."""
+
+
+@dataclass
+class Usage:
+    """Token counts summed over every call a model object made, per model that served them.
+
+    A refusal fallback can serve a call on a different model, so counts are kept by the model
+    name the API reports, which is what pricing depends on.
+    """
+
+    calls: int = 0
+    input_tokens: int = 0
+    output_tokens: int = 0
+    cache_read_input_tokens: int = 0
+    cache_creation_input_tokens: int = 0
 
 
 class StructuredModel(Protocol):
@@ -49,6 +66,8 @@ class AnthropicModel:
         self.model = model
         self.effort = effort
         self.max_tokens = max_tokens
+        self.usage: dict[str, Usage] = {}
+        self._usage_lock = threading.Lock()
 
     def complete(self, system: str, user: str, schema: type[T]) -> T:
         a = self._anthropic
@@ -56,7 +75,9 @@ class AnthropicModel:
             response = self.client.beta.messages.parse(
                 model=self.model,
                 max_tokens=self.max_tokens,
-                system=system,
+                # The planner's system prompt (rules plus tool list) is identical across runs,
+                # so cache it. Prompts below the model's minimum cacheable size are not cached.
+                system=[{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}],
                 messages=[{"role": "user", "content": user}],
                 output_format=schema,
                 output_config=cast("BetaOutputConfigParam", {"effort": self.effort}),
@@ -75,6 +96,15 @@ class AnthropicModel:
                 raise ModelError("no Claude API credentials configured") from exc
             raise
 
+        # Count usage first: refused or truncated calls are still billed.
+        usage = response.usage
+        with self._usage_lock:
+            u = self.usage.setdefault(response.model, Usage())
+            u.calls += 1
+            u.input_tokens += usage.input_tokens or 0
+            u.output_tokens += usage.output_tokens or 0
+            u.cache_read_input_tokens += usage.cache_read_input_tokens or 0
+            u.cache_creation_input_tokens += usage.cache_creation_input_tokens or 0
         if response.stop_reason == "refusal":
             raise ModelError("the model declined this request")
         if response.stop_reason == "max_tokens":
@@ -82,7 +112,6 @@ class AnthropicModel:
         parsed = response.parsed_output
         if parsed is None:
             raise ModelError("the model returned no structured output")
-        usage = response.usage
         log.info(
             "model=%s input_tokens=%s output_tokens=%s",
             response.model,

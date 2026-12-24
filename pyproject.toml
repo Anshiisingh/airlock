@@ -17,6 +17,9 @@ dependencies = [
 ]
 
 [dependency-groups]
+bench = [
+    "agentdojo==0.1.35",
+]
 dev = [
     "pytest>=8.2",
     "hypothesis>=6.100",
