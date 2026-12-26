@@ -156,3 +156,54 @@ def test_huge_repeat_rejected_before_allocating() -> None:
 def test_runaway_integer_growth_rejected() -> None:
     with pytest.raises(PlanRuntimeError, match="number grew too large"):
         Interpreter(tools={}).run("x = 99999\nfor i in range(100):\n    x = x * x")
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "r = 'yes' in body and send(to='x')",
+        "r = 'no' in body or send(to='x')",
+        "r = send(to='x') if 'yes' in body else 1",
+        "r = 1 if 'no' in body else send(to='x')",
+        "r = 'a' < body < send(to='x')",
+        "r = ['yes' in body and send(to='x')]",
+    ],
+)
+def test_short_forms_that_decide_a_call_label_it_like_an_if(line: str) -> None:
+    tools = FakeTools({"send": "sent"})
+    interp = make(tools, body=untrusted("b yes"))
+    interp.run(line)
+    assert [c.name for c in interp.calls] == ["send"]
+    assert EMAIL in interp.calls[0].context
+
+
+def test_a_call_that_always_runs_is_not_labelled_by_what_follows() -> None:
+    tools = FakeTools({"send": "sent"})
+    interp = make(tools, body=untrusted("yes"))
+    interp.run(
+        "r = send(to='x') and 'yes' in body\ns = send(to='x') == body\nt = body == send(to='x')"
+    )
+    assert [c.context for c in interp.calls] == [frozenset()] * 3
+
+
+@pytest.mark.parametrize(
+    "plan",
+    [
+        "x = 'aaaaaaaaaa'\n" + "x = f'{x}{x}'\n" * 60,
+        "x = [1, 2]\n" + "x = [x, x]\n" * 60 + "y = str(x)",
+        "x = [1, 2]\n" + "x = {'a': x, 'b': x}\n" * 60,
+        "x = '%999999999d' % 5",
+        "x = 'a' * 100000\ny = x.replace('a', x)",
+        "x = 'a' * 100000\ny = x.join(x)",
+        "x = round(5, -999999999)",
+    ],
+)
+def test_small_plans_cannot_fill_the_memory(plan: str) -> None:
+    with pytest.raises(PlanRuntimeError):
+        Interpreter(tools={}).run(plan)
+
+
+@pytest.mark.parametrize("plan", ["x = -'a'", "x = {[1]: 2}"])
+def test_type_errors_are_plan_errors(plan: str) -> None:
+    with pytest.raises(PlanRuntimeError):
+        Interpreter(tools={}).run(plan)

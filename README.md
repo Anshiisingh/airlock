@@ -55,7 +55,7 @@ actually been done.
 
 What is verified today:
 
-- 97 Python tests, including Hypothesis property tests that labels never shrink, run on SQLite
+- 124 Python tests, including Hypothesis property tests that labels never shrink, run on SQLite
   and on PostgreSQL 16.
 - End to end against a real MCP server subprocess: the injected recipient is blocked and the
   legitimate flow completes (`tests/test_mcp_adapter.py`, `examples/seed_demo.py`).
@@ -69,6 +69,10 @@ What is verified today:
   guarantee, and the AgentDojo study is meant to measure it.
 - **Values are stored as they are.** The audit log keeps argument values, which can include
   personal data from tools. There is no redaction yet.
+- **The web page has no sign-in.** It holds the API key and can approve calls, so whoever can open
+  it can approve. It listens on this computer only. Put a sign-in in front before you share it.
+- **MCP servers are trusted to describe themselves.** A server that marks a harmful tool as
+  read-only skips the default question to a person. Only connect servers you trust, or add a policy.
 - **Side channels.** The guarantee is about which values reach which tools. It does not cover
   information leaked through timing, the number of calls, or errors.
 - **Policies are Python.** There is no declarative policy format yet.
@@ -88,8 +92,8 @@ uv run alembic upgrade head
 # Optional: two scripted demo runs for the UI (no model calls)
 uv run python examples/seed_demo.py
 
-# API key for the HTTP API: store only its hash
-export AIRLOCK_API_KEY_HASH=$(uv run python -m airlock.server hash-key <your-key>)
+# API key for the HTTP API: store only its hash. Make a long random one, e.g. openssl rand -hex 32
+export AIRLOCK_API_KEY_HASH=$(uv run python -m airlock.server hash-key)   # asks for the key
 export ANTHROPIC_API_KEY=...   # needed for real runs
 uv run uvicorn --factory airlock.server:build_app --port 8000
 ```

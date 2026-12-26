@@ -8,6 +8,8 @@ union of the sources of everything it read. Two extra rules close the obvious ga
   condition (or the iterable) are pushed onto a *program-counter label*. Every assignment and
   every tool call inside that body is tainted with it. So ``if "yes" in email_body:
   send_money(...)`` is treated as influenced by the email, even though no argument came from it.
+  The same holds for the short forms that decide whether something runs: ``a and b``, ``a or b``,
+  ``b if a else c`` and ``a < b < c``.
 * **Tool results.** A tool's output is labelled with the tool itself *plus* the labels of its
   arguments and the current program-counter label, whatever the host returns. A host cannot
   accidentally launder a label.
@@ -22,7 +24,8 @@ from __future__ import annotations
 
 import ast
 import operator
-from collections.abc import Callable, ItemsView, KeysView, Mapping, ValuesView
+from collections.abc import Callable, ItemsView, Iterator, KeysView, Mapping, ValuesView
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
@@ -131,6 +134,31 @@ SAFE_METHODS: dict[type, frozenset[str]] = {
 MAX_RANGE = 10_000
 MAX_SEQUENCE = 100_000
 MAX_INT_BITS = 4096
+MAX_TOTAL = 1_000_000  # characters and items in one value, counting everything nested inside it
+MAX_ROUND_DIGITS = 100
+
+
+def total_size(value: Any, limit: int = MAX_TOTAL) -> int:
+    """Characters and items in a value, nested ones included. Stops counting soon after ``limit``.
+
+    ``x = [x, x]`` doubles what a value holds while its own length stays 2, so looking only at
+    ``len`` would miss it.
+    """
+    total, todo = 0, [value]
+    while todo and total <= limit:
+        item = todo.pop()
+        if isinstance(item, str):
+            total += len(item)
+        elif isinstance(item, list | tuple | dict):
+            total += len(item)
+            if total > limit:
+                break
+            if isinstance(item, dict):
+                todo.extend(item.keys())
+                todo.extend(item.values())
+            else:
+                todo.extend(item)
+    return total
 
 
 @dataclass
@@ -160,6 +188,15 @@ class Interpreter:
         for label in self._pc:
             out |= label
         return out
+
+    @contextmanager
+    def _decided_by(self, *values: Labeled) -> Iterator[None]:
+        """Whatever runs inside only runs because of ``values``."""
+        self._pc.append(join(*values))
+        try:
+            yield
+        finally:
+            self._pc.pop()
 
     # ---------- statements ----------
 
@@ -192,12 +229,9 @@ class Interpreter:
                 )
             case ast.If(test=test, body=body, orelse=orelse):
                 cond = self._eval(test)
-                self._pc.append(cond.sources)
-                try:
+                with self._decided_by(cond):
                     for inner in body if cond.value else orelse:
                         self._exec(inner)
-                finally:
-                    self._pc.pop()
             case ast.For(target=target, iter=iter_node, body=body):
                 iterable = self._eval(iter_node)
                 items = iterable.value
@@ -207,14 +241,11 @@ class Interpreter:
                     raise PlanRuntimeError(
                         "can only loop over lists, tuples, strings or ranges", stmt
                     )
-                self._pc.append(iterable.sources)
-                try:
+                with self._decided_by(iterable):
                     for item in items:
                         self._assign(target, Labeled(item, iterable.sources), stmt)
                         for inner in body:
                             self._exec(inner)
-                finally:
-                    self._pc.pop()
             case ast.Pass():
                 pass
             case _:
@@ -250,7 +281,8 @@ class Interpreter:
             case ast.List(elts=elts) | ast.Tuple(elts=elts):
                 items = [self._eval(e) for e in elts]
                 values = [i.value for i in items]
-                return derive(values if isinstance(node, ast.List) else tuple(values), *items)
+                made = values if isinstance(node, ast.List) else tuple(values)
+                return derive(self._bounded(made, node), *items)
             case ast.Dict(keys=keys, values=vals):
                 labeled: list[Labeled] = []
                 out: dict[Any, Any] = {}
@@ -259,8 +291,11 @@ class Interpreter:
                         raise PlanError("'**' in dict literals is not allowed", node)
                     lk, lv = self._eval(k), self._eval(v)
                     labeled += [lk, lv]
-                    out[lk.value] = lv.value
-                return derive(out, *labeled)
+                    try:
+                        out[lk.value] = lv.value
+                    except TypeError as exc:
+                        raise PlanRuntimeError(f"TypeError: {exc}", node) from exc
+                return derive(self._bounded(out, node), *labeled)
             case ast.BinOp(left=left, op=op, right=right):
                 lv, rv = self._eval(left), self._eval(right)
                 fn = _BIN_OPS.get(type(op))
@@ -271,15 +306,15 @@ class Interpreter:
                 inner_val = self._eval(operand)
                 if isinstance(op, ast.Not):
                     return derive(not inner_val.value, inner_val)
-                if isinstance(op, ast.USub):
-                    return derive(-inner_val.value, inner_val)
-                return derive(+inner_val.value, inner_val)
+                sign = operator.neg if isinstance(op, ast.USub) else operator.pos
+                return derive(self._invoke(sign, [inner_val.value], node), inner_val)
             case ast.BoolOp(op=op, values=values):
                 # Short-circuit like Python, but every operand we looked at labels the result.
                 seen: list[Labeled] = []
                 result: Any = None
                 for expr in values:
-                    current = self._eval(expr)
+                    with self._decided_by(*seen):
+                        current = self._eval(expr)
                     seen.append(current)
                     result = current.value
                     if isinstance(op, ast.And) and not result:
@@ -291,7 +326,8 @@ class Interpreter:
                 seen = [self._eval(left)]
                 ok = True
                 for cmp_op, comp in zip(ops, comparators, strict=True):
-                    rhs = self._eval(comp)
+                    with self._decided_by(*(seen if len(seen) > 1 else ())):
+                        rhs = self._eval(comp)
                     seen.append(rhs)
                     cmp_fn = _CMP_OPS[type(cmp_op)]
                     if not self._apply(cmp_fn, seen[-2].value, rhs.value, node):
@@ -300,7 +336,8 @@ class Interpreter:
                 return derive(ok, *seen)
             case ast.IfExp(test=test, body=body, orelse=orelse):
                 cond = self._eval(test)
-                chosen = self._eval(body if cond.value else orelse)
+                with self._decided_by(cond):
+                    chosen = self._eval(body if cond.value else orelse)
                 return derive(chosen.value, cond, chosen)
             case ast.Subscript(value=value, slice=slc):
                 container = self._eval(value)
@@ -315,10 +352,12 @@ class Interpreter:
                 return derive(self._index(container.value, idx.value, node), container, idx)
             case ast.JoinedStr(values=values):
                 pieces = [self._eval(v) for v in values]
+                if sum(total_size(p.value) for p in pieces) > MAX_TOTAL:
+                    raise PlanRuntimeError("value grew too large", node)
                 return derive("".join(str(p.value) for p in pieces), *pieces)
             case ast.FormattedValue(value=value, format_spec=None, conversion=-1):
                 inner = self._eval(value)
-                return derive(str(inner.value), inner)
+                return derive(str(self._bounded(inner.value, node)), inner)
             case ast.FormattedValue():
                 raise PlanError("format specs and conversions in f-strings are not supported", node)
             case ast.Call():
@@ -326,7 +365,15 @@ class Interpreter:
             case _:
                 raise PlanError(f"'{type(node).__name__}' is not allowed here", node)
 
+    def _bounded(self, value: Any, node: ast.AST) -> Any:
+        if total_size(value) > MAX_TOTAL:
+            raise PlanRuntimeError("value grew too large", node)
+        return value
+
     def _apply(self, fn: Callable[[Any, Any], Any], a: Any, b: Any, node: ast.AST) -> Any:
+        if fn is operator.mod and isinstance(a, str):
+            # "%999999999d" % 1 would fill the memory before anything could check the result.
+            raise PlanRuntimeError("'%' formatting is not supported; use an f-string", node)
         if fn is operator.mul:
             for seq, times in ((a, b), (b, a)):
                 if (
@@ -343,7 +390,7 @@ class Interpreter:
             raise PlanRuntimeError("value grew too large", node)
         if isinstance(result, int) and result.bit_length() > MAX_INT_BITS:
             raise PlanRuntimeError("number grew too large", node)
-        return result
+        return self._bounded(result, node)
 
     def _index(self, container: Any, key: Any, node: ast.AST) -> Any:
         try:
@@ -368,6 +415,13 @@ class Interpreter:
                 isinstance(a.value, int) and abs(a.value) > MAX_RANGE for a in args
             ):
                 raise PlanRuntimeError(f"range is limited to {MAX_RANGE}", node)
+            if name == "str":
+                for a in args:
+                    self._bounded(a.value, node)
+            if name == "round" and any(
+                isinstance(a.value, int) and abs(a.value) > MAX_ROUND_DIGITS for a in args[1:]
+            ):
+                raise PlanRuntimeError(f"round is limited to {MAX_ROUND_DIGITS} digits", node)
             value = self._invoke(SAFE_BUILTINS[name], [a.value for a in args], node)
             if name == "range":
                 value = list(value)
@@ -404,10 +458,23 @@ class Interpreter:
         if node.keywords:
             raise PlanRuntimeError("method calls do not take keyword arguments", node)
         args = [self._eval(a) for a in node.args]
+        self._check_text_growth(obj.value, func.attr, [a.value for a in args], node)
         value = self._invoke(getattr(obj.value, func.attr), [a.value for a in args], node)
         if isinstance(value, KeysView | ValuesView | ItemsView):
             value = list(value)
         return derive(value, obj, *args)
+
+    def _check_text_growth(self, text: Any, method: str, args: list[Any], node: ast.AST) -> None:
+        """``replace`` and ``join`` can turn small inputs into huge text, so check first."""
+        if not isinstance(text, str):
+            return
+        size = 0
+        if method == "replace" and len(args) >= 2 and all(isinstance(a, str) for a in args[:2]):
+            size = len(text) + text.count(args[0]) * len(args[1])
+        elif method == "join" and args and isinstance(args[0], str | list | tuple):
+            size = len(text) * len(args[0]) + total_size(args[0])
+        if size > MAX_TOTAL:
+            raise PlanRuntimeError("value grew too large", node)
 
     def _invoke(self, fn: Callable[..., Any], args: list[Any], node: ast.AST) -> Any:
         try:

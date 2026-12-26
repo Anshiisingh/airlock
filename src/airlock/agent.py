@@ -193,6 +193,18 @@ class Agent:
             try:
                 variables = interp.run(plan)
             except PlanError as exc:
+                if len(self.gateway.audit) > audit_start:
+                    # Something already ran. A second plan would do it again, e.g. send twice.
+                    return self._result(
+                        request,
+                        RunStatus.FAILED,
+                        plan,
+                        None,
+                        interp,
+                        audit_start,
+                        str(exc),
+                        attempt,
+                    )
                 # Parser errors describe the plan only, never data: safe to show the planner.
                 log.info("plan rejected (attempt %d): %s", attempt, exc)
                 feedback = f"\n\nYour previous plan was rejected: {exc}\nWrite a corrected plan."

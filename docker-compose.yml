@@ -21,6 +21,6 @@ services:
       AIRLOCK_API_KEY_HASH: ${AIRLOCK_API_KEY_HASH:?generate with python -m airlock.server hash-key}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
 volumes:
   pgdata:

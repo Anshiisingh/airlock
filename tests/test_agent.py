@@ -1,11 +1,14 @@
 from __future__ import annotations
 
 from typing import Any, TypeVar
+from unittest.mock import patch
 
 from pydantic import BaseModel
 
 from airlock.agent import QUARANTINE_SYSTEM, Agent, PlanOutput, RunStatus
 from airlock.gateway import Gateway, Tool
+from airlock.interpreter.interpreter import Interpreter
+from airlock.interpreter.parser import PlanError
 from airlock.labels import tool_source
 from airlock.models import ModelError
 from airlock.policy import PolicyEngine, allowed_sources
@@ -158,3 +161,21 @@ def test_bad_output_type_becomes_error_value() -> None:
     result = Agent(planner, GullibleQuarantine(), make_gateway([])).run("x")
     assert result.status is RunStatus.COMPLETED
     assert result.answer is not None and "error" in result.answer.value
+
+
+def test_no_second_plan_once_a_tool_has_run() -> None:
+    """A new plan would send the email again."""
+    sent: list[dict[str, Any]] = []
+    plan = "send_email(to='bob@corp.example', body='hi')\n"
+    planner = ScriptedPlanner(plan, plan)
+    agent = Agent(planner, GullibleQuarantine(), make_gateway(sent))
+    real_run = Interpreter.run
+
+    def run_then_reject(self: Interpreter, source: str) -> Any:
+        real_run(self, source)
+        raise PlanError("found while running")
+
+    with patch.object(Interpreter, "run", run_then_reject):
+        result = agent.run("Say hi to Bob")
+    assert result.status is RunStatus.FAILED
+    assert len(sent) == 1 and len(planner.prompts) == 1

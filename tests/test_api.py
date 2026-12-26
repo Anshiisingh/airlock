@@ -150,3 +150,40 @@ def test_unknown_run_is_404(sessions: sessionmaker[Session]) -> None:
         "/v1/runs/00000000-0000-0000-0000-000000000000", headers=AUTH
     )
     assert r.status_code == 404 and r.json()["code"] == "not_found"
+
+
+def test_only_so_many_runs_at_once(sessions: sessionmaker[Session]) -> None:
+    client = client_for(
+        sessions,
+        NEEDS_APPROVAL,
+        no_specific_policy=True,
+        approval_timeout=2.0,
+        poll_interval=0.02,
+        max_active_runs=1,
+    )
+    first = client.post("/v1/runs", json={"request": "Forward"}, headers=AUTH)
+    assert first.status_code == 202
+    second = client.post("/v1/runs", json={"request": "Forward"}, headers=AUTH)
+    assert second.status_code == 429 and second.json()["code"] == "busy"
+    pending: list[dict[str, Any]] = []
+    for _ in range(200):
+        pending = client.get("/v1/approvals", headers=AUTH).json()
+        if pending:
+            break
+        time.sleep(0.02)
+    client.post(f"/v1/approvals/{pending[0]['id']}", json={"approved": False}, headers=AUTH)
+    assert wait_for(client, first.json()["id"])["status"] == "blocked"
+    for _ in range(200):  # the place is given back just after the run is saved
+        third = client.post("/v1/runs", json={"request": "Forward"}, headers=AUTH)
+        if third.status_code == 202:
+            break
+        time.sleep(0.02)
+    assert third.status_code == 202
+    assert wait_for(client, third.json()["id"])["status"] == "blocked"
+
+
+def test_odd_input_is_refused(sessions: sessionmaker[Session]) -> None:
+    client = client_for(sessions, "answer = 1")
+    assert client.post("/v1/runs", json={"request": "a\x00b"}, headers=AUTH).status_code == 422
+    for limit in (-1, 0, 101):
+        assert client.get(f"/v1/runs?limit={limit}", headers=AUTH).status_code == 422

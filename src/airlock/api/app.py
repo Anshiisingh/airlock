@@ -17,8 +17,8 @@ from typing import Annotated, Any
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, status
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field
-from sqlalchemy import select, text
+from pydantic import BaseModel, Field, field_validator
+from sqlalchemy import select, text, update
 from sqlalchemy.orm import Session, sessionmaker
 
 from airlock.agent import Agent, RunResult, RunStatus
@@ -44,8 +44,16 @@ AgentFactory = Callable[[], Agent]
 # ---------------------------------------------------------------------------
 
 
+def _no_null(value: str | None) -> str | None:
+    if value and "\x00" in value:  # PostgreSQL cannot store it
+        raise ValueError("null characters are not allowed")
+    return value
+
+
 class RunCreate(BaseModel):
     request: str = Field(min_length=1, max_length=4000)
+
+    _plain = field_validator("request")(_no_null)
 
 
 class RunCreated(BaseModel):
@@ -125,6 +133,8 @@ class ApprovalDecision(BaseModel):
     approved: bool
     note: str | None = Field(default=None, max_length=1000)
 
+    _plain = field_validator("note")(_no_null)
+
 
 class ErrorBody(BaseModel):
     code: str
@@ -147,14 +157,15 @@ def create_app(
     approval_timeout: float = 300.0,
     poll_interval: float = 0.5,
     policies: dict[str, list[str]] | None = None,
+    max_active_runs: int = 8,
 ) -> FastAPI:
     app = FastAPI(title="Airlock", version="0.1.0")
-    threads: list[threading.Thread] = []
-    app.state.threads = threads
+    # Every run holds a thread and may call a paid model, so only so many may be open at once.
+    slots = threading.BoundedSemaphore(max_active_runs)
 
     @app.exception_handler(HTTPException)
     async def http_error(_req: Request, exc: HTTPException) -> JSONResponse:
-        code = {401: "unauthorized", 404: "not_found", 409: "conflict"}.get(
+        code = {401: "unauthorized", 404: "not_found", 409: "conflict", 429: "busy"}.get(
             exc.status_code, "error"
         )
         return JSONResponse(
@@ -180,6 +191,19 @@ def create_app(
 
     # ---------- run execution ----------
 
+    def settle(
+        s: Session, approval_id: uuid.UUID, status: ApprovalStatus, note: str | None = None
+    ) -> bool:
+        """Decide a pending approval. If two decisions arrive together, only the first counts."""
+        changed = s.execute(
+            update(Approval)
+            .where(Approval.id == approval_id, Approval.status == ApprovalStatus.PENDING)
+            .values(status=status, note=note, decided_at=utcnow())
+            .returning(Approval.id)
+        ).first()
+        s.commit()
+        return changed is not None
+
     def make_approver(run_id: uuid.UUID) -> Callable[[ToolRequest, Decision], bool]:
         def approver(req: ToolRequest, decision: Decision) -> bool:
             with sessions() as s:
@@ -201,12 +225,9 @@ def create_app(
                         return current.status == ApprovalStatus.APPROVED
                 time.sleep(poll_interval)
             with sessions() as s:
+                settle(s, approval_id, ApprovalStatus.EXPIRED)
                 current = s.get(Approval, approval_id)
-                if current is not None and current.status == ApprovalStatus.PENDING:
-                    current.status = ApprovalStatus.EXPIRED
-                    current.decided_at = utcnow()
-                    s.commit()
-                return bool(current and current.status == ApprovalStatus.APPROVED)
+                return current is not None and current.status == ApprovalStatus.APPROVED
 
         return approver
 
@@ -220,11 +241,14 @@ def create_app(
             result = RunResult(
                 request, RunStatus.FAILED, None, None, error=f"internal error: {type(exc).__name__}"
             )
-        with sessions() as s:
-            run = s.get(Run, run_id)
-            assert run is not None
-            record_result(s, run, result)
-            s.commit()
+        try:
+            with sessions() as s:
+                run = s.get(Run, run_id)
+                assert run is not None
+                record_result(s, run, result)
+                s.commit()
+        finally:
+            slots.release()
 
     # ---------- endpoints ----------
 
@@ -235,19 +259,23 @@ def create_app(
 
     @app.post("/v1/runs", status_code=202, dependencies=secured)
     def create_run(body: RunCreate, session: DB) -> RunCreated:
-        run = Run(request=body.request)
-        session.add(run)
-        session.commit()
-        thread = threading.Thread(target=execute, args=(run.id, body.request), daemon=True)
-        threads.append(thread)
-        thread.start()
+        if not slots.acquire(blocking=False):
+            raise HTTPException(
+                status.HTTP_429_TOO_MANY_REQUESTS, "too many runs are open; try again later"
+            )
+        try:
+            run = Run(request=body.request)
+            session.add(run)
+            session.commit()
+            threading.Thread(target=execute, args=(run.id, body.request), daemon=True).start()
+        except BaseException:
+            slots.release()
+            raise
         return RunCreated(id=run.id, status=run.status)
 
     @app.get("/v1/runs", dependencies=secured)
-    def list_runs(session: DB, limit: int = 20) -> list[RunSummary]:
-        runs = session.scalars(
-            select(Run).order_by(Run.created_at.desc()).limit(min(limit, 100))
-        ).all()
+    def list_runs(session: DB, limit: Annotated[int, Query(ge=1, le=100)] = 20) -> list[RunSummary]:
+        runs = session.scalars(select(Run).order_by(Run.created_at.desc()).limit(limit)).all()
         return [
             RunSummary(
                 id=r.id,
@@ -300,12 +328,11 @@ def create_app(
         approval = session.get(Approval, approval_id)
         if approval is None:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "approval not found")
-        if approval.status != ApprovalStatus.PENDING:
+        verdict = ApprovalStatus.APPROVED if body.approved else ApprovalStatus.REJECTED
+        first = settle(session, approval_id, verdict, body.note)
+        session.refresh(approval)
+        if not first:
             raise HTTPException(status.HTTP_409_CONFLICT, f"approval is already {approval.status}")
-        approval.status = ApprovalStatus.APPROVED if body.approved else ApprovalStatus.REJECTED
-        approval.note = body.note
-        approval.decided_at = utcnow()
-        session.commit()
         return _approval_out(approval)
 
     @app.get("/v1/policies", dependencies=secured)

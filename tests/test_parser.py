@@ -34,6 +34,12 @@ REJECTED = [
     ("for i in y:\n    pass\nelse:\n    pass", "for ... else"),
     ("x = (1).__add__(2)", "underscore"),
     ("x = s[0](1)", "only named functions"),
+    ("x = f'{a:>5}'", "format specs"),
+    ("x = f'{a!r}'", "format specs"),
+    ("x = {**a}", "dict literals"),
+    ("x = " + "(" * 5000 + "1" + ")" * 5000, "syntax error|nested too deeply"),
+    ("x = " + "-" * 50000 + "1", "longer than"),
+    ("x = " + "-" * 15000 + "1", "nested too deeply"),
 ]
 
 

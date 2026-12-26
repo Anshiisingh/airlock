@@ -85,6 +85,8 @@ def parse_plan(source: str) -> ast.Module:
         tree = ast.parse(source, mode="exec")
     except SyntaxError as exc:
         raise PlanError(f"syntax error: {exc.msg}") from exc
+    except (RecursionError, MemoryError, ValueError) as exc:
+        raise PlanError("the plan is nested too deeply or is not plain text") from exc
     method_targets = {
         id(node.func)
         for node in ast.walk(tree)
@@ -117,6 +119,10 @@ def _check_node(node: ast.AST) -> None:
             _check_target(target)
     if isinstance(node, ast.AugAssign | ast.For):
         _check_target(node.target)
+    if isinstance(node, ast.FormattedValue) and (node.format_spec or node.conversion != -1):
+        raise PlanError("format specs and conversions in f-strings are not supported", node)
+    if isinstance(node, ast.Dict) and None in node.keys:
+        raise PlanError("'**' in dict literals is not allowed", node)
     if isinstance(node, ast.For) and node.orelse:
         raise PlanError("'for ... else' is not allowed", node)
 
